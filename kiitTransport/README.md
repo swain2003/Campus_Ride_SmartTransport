@@ -1,347 +1,162 @@
-# Backend Blueprint – AMA BUS Replica for College (Full Version)
+# kiitTransport backend
 
-# 1. Project purpose
-Replica of AMA BUS, adapted for college students (public UI for students; drivers & admins authenticated).
+This directory contains the server-side pieces of Campus Ride: an Express API in `server/` and a FastAPI allocation service in `server/ml/`. The React client lives in the sibling `KIIT_BUS/` directory.
 
-# 2. Backend folder structure
-```
-backend/
-├─ config/
-│  ├─ index.js
-│  ├─ db.js
-│  ├─ redis.js
-│  └─ socket.js
-├─ migrations/
-├─ scripts/
-│  ├─ seed.sql
-│  └─ migrate.sh
-├─ src/
-│  ├─ server.js
-│  ├─ app.js
-│  ├─ controllers/
-│  │  ├─ public.controller.js
-│  │  ├─ driver.controller.js
-│  │  └─ admin.controller.js
-│  ├─ services/
-│  │  ├─ auth.service.js
-│  │  ├─ location.service.js
-│  │  └─ eta.service.js
-│  ├─ queries/
-│  │  ├─ user.queries.js
-│  │  ├─ bus.queries.js
-│  │  └─ stop.queries.js
-│  ├─ middleware/
-│  │  ├─ jwtAuth.js
-│  │  ├─ apiKeyAuth.js
-│  │  └─ validate.js
-│  ├─ utils/
-│  │  ├─ geo.js
-│  │  ├─ logger.js
-│  │  └─ crypto.js
-│  ├─ routes/
-│  │  ├─ public.routes.js
-│  │  ├─ driver.routes.js
-│  │  └─ admin.routes.js
-│  ├─ sockets/
-│  │  └─ realtime.js
-│  └─ workers/
-│     └─ eta.cache.worker.js
-├─ tests/
-└─ package.json
+## Responsibilities
+
+- Authenticate administrators and drivers with KIIT email validation, bcrypt password hashing, JWTs, and HTTP-only cookies.
+- Read and update transport data through PostgreSQL.
+- Expose public stop, route, and bus-search endpoints.
+- Provide administrator-only fleet, route, and driver operations.
+- Accept demand CSV uploads and forward allocation requests to the local Python service.
+- Store the latest allocation in API process memory so administrator screens can retrieve it during that server session.
+
+## Layout
+
+```text
+kiitTransport/
+└── server/
+    ├── server.js              # Express application and route mounting
+    ├── controllers/           # Auth, public, admin, and ML request handlers
+    ├── routes/                # HTTP route definitions
+    ├── middleware/            # JWT cookie authentication middleware
+    ├── queries/               # PostgreSQL queries
+    ├── utils/                 # Database pool, allocation state, fleet syncing
+    └── ml/
+        ├── app/main.py        # FastAPI app and allocation endpoints
+        ├── app/               # Two-phase allocation implementation
+        ├── data/              # Included data files
+        └── requirements.txt   # Python dependencies
 ```
 
-# 3. File Responsibilities & Exported Functions
+## Requirements
 
-## controllers/public.controller.js
-Handles student-facing public endpoints.  
-Exports:
-- `getStops(req, res)`
-- `getBuses(req, res)`
-- `postEtaForStop(req, res)`
+- Node.js 18+
+- Python 3.10+
+- PostgreSQL database
 
-## controllers/driver.controller.js
-Handles driver registration, login, and location posting.  
-Exports:
-- `driverRegister(req, res)`
-- `driverLogin(req, res)`
-- `postLocation(req, res)`
-- `rotateApiKey(req, res)`
+## Configuration
 
-## controllers/admin.controller.js
-Handles admin authentication & CRUD for buses/stops/drivers.  
-Exports:
-- `adminRegister(req, res)`
-- `adminLogin(req, res)`
-- `createBus(req, res)`
-- `deleteBus(req, res)`
-- `createStop(req, res)`
-- `deleteStop(req, res)`
-- `assignDriver(req, res)`
+Create `server/.env` locally:
 
-## services/auth.service.js
-Manages JWT, password hashing, and api_key generation.  
-Exports:
-- `generateJwt(user)`
-- `verifyJwt(token)`
-- `hashPassword(plain)`
-- `comparePassword(plain, hash)`
-- `generateApiKey()`
-
-## services/location.service.js
-Processes location pings and updates DB, Redis, and sockets.  
-Exports:
-- `ingestLocation({driverId, busId, lat, lng, speed, timestamp, deviceMeta})`
-- `getLastLocation(busId)`
-- `appendHistory(location)`
-
-## services/eta.service.js
-Calculates ETA to a stop using cached + fallback algorithms.  
-Exports:
-- `computeEtaToStop(busId, stopId)`
-- `estimateFallbackEta(distanceMeters)`
-
-## queries/user.queries.js
-Database functions for users & drivers.  
-Exports:
-- `createUser(obj)`
-- `getUserByEmail(email)`
-- `getUserById(id)`
-- `createDriverProfile(userId, busId, apiKey)`
-- `getDriverByApiKey(apiKey)`
-
-## queries/bus.queries.js
-Exports:
-- `createBus(obj)`
-- `getBusById(id)`
-- `updateBusAssignment(busId, driverId)`
-
-## queries/stop.queries.js
-Exports:
-- `createStop(obj)`
-- `listStops()`
-- `getStopById(id)`
-
-## utils/geo.js
-Utility helpers for geolocation.  
-Exports:
-- `haversineMeters(lat1, lon1, lat2, lon2)`
-- `bearing(lat1, lon1, lat2, lon2)`
-- `roundCoord(lat, lng, precision)`
-
-# 4. Full PostgreSQL Schema
-
-```sql
-CREATE TABLE users (
-  id BIGSERIAL PRIMARY KEY,
-  name TEXT NOT NULL,
-  email TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','driver')),
-  created_at TIMESTAMPTZ DEFAULT now(),
-  last_login TIMESTAMPTZ
-);
-
-CREATE TABLE buses (
-  id BIGSERIAL PRIMARY KEY,
-  code TEXT UNIQUE NOT NULL,
-  description TEXT,
-  capacity INT,
-  active BOOL DEFAULT TRUE,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE drivers (
-  id BIGSERIAL PRIMARY KEY,
-  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  bus_id BIGINT REFERENCES buses(id),
-  api_key TEXT UNIQUE NOT NULL,
-  api_key_expires TIMESTAMPTZ,
-  device_meta JSONB,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE stops (
-  id BIGSERIAL PRIMARY KEY,
-  name TEXT NOT NULL,
-  lat DOUBLE PRECISION NOT NULL,
-  lng DOUBLE PRECISION NOT NULL,
-  seq INT,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE bus_last_locations (
-  bus_id BIGINT PRIMARY KEY REFERENCES buses(id) ON DELETE CASCADE,
-  driver_id BIGINT REFERENCES drivers(id),
-  lat DOUBLE PRECISION NOT NULL,
-  lng DOUBLE PRECISION NOT NULL,
-  speed_m_s DOUBLE PRECISION,
-  heading_deg DOUBLE PRECISION,
-  accuracy_m DOUBLE PRECISION,
-  timestamp TIMESTAMPTZ NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE bus_locations_history (
-  id BIGSERIAL PRIMARY KEY,
-  bus_id BIGINT REFERENCES buses(id),
-  driver_id BIGINT,
-  lat DOUBLE PRECISION NOT NULL,
-  lng DOUBLE PRECISION NOT NULL,
-  speed_m_s DOUBLE PRECISION,
-  heading_deg DOUBLE PRECISION,
-  accuracy_m DOUBLE PRECISION,
-  timestamp TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
+```dotenv
+PORT=4000
+DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require
+JWT_SECRET=replace-with-a-long-random-secret
 ```
 
-# 5. API Endpoints (Complete)
+`DATABASE_URL` is consumed by `server/utils/db.js`. `JWT_SECRET` signs and verifies login tokens. Keep this file private; it is not a source-controlled configuration template.
 
-## Public Endpoints
-### GET /api/public/stops  
-Auth: none  
-Response:
-```json
-[{ "id":1, "name":"Main Gate", "lat":12.97, "lng":77.59 }]
+## Start the services
+
+Open two terminals.
+
+### API
+
+```bash
+cd server
+npm install
+npm run start
 ```
 
-### GET /api/public/buses  
-Auth: none  
-Response:
-```json
-[{ "id":1, "code":"CAMPUS-1", "last_location":{ "lat":12.97, "lng":77.59 }}]
+For concurrent API and ML startup, the package also defines:
+
+```bash
+npm run dev
 ```
 
-### POST /api/public/eta/stop  
-Body:
-```json
-{ "stopId": 3, "busId": 1 }
-```
-Response:
-```json
-{ "etaSec": 120, "distanceM": 300, "source":"cache" }
-```
+That command uses `nodemon` and runs `npm run start:ml`; install the Python dependencies first.
 
-## Driver Endpoints
-### POST /api/driver/register  
-### POST /api/driver/login  
-### POST /api/driver/bus/location  
-Auth: `x-api-key`  
-Body:
-```json
-{ "busId": 1, "lat": 12.97, "lng": 77.59 }
+### Allocation service
+
+```bash
+cd server/ml
+python -m venv .venv
+# Windows PowerShell
+.venv\\Scripts\\Activate.ps1
+# macOS/Linux
+# source .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-### POST /api/driver/rotate-apikey  
+The service responds to `GET http://127.0.0.1:8000/` and exposes the allocation routes below. The Express ML controller expects it at `http://127.0.0.1:8000`.
 
-## Admin Endpoints
-### POST /api/admin/register  
-### POST /api/admin/login  
-### POST /api/admin/bus  
-### DELETE /api/admin/bus/:id  
-### POST /api/admin/stop  
-### DELETE /api/admin/stop/:id  
-### POST /api/admin/assign-driver  
+## HTTP API
 
-# 6. Socket.IO Design
+All Express routes below are prefixed with `/api`.
 
-- Namespace: `/realtime`
-- Rooms:
-  - `bus:<busId>`
-  - `stop:<stopId>`
-  - `campus:all`
-- Client → Server:
-  - `subscribe { type, id }`
-  - `unsubscribe { type, id }`
-- Server → Client:
-  - `location_update`
-  - `eta_update`
-  - `bus_status`
+### Authentication
 
-# 7. Redis Key Design
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/auth/register` | Register an `admin` or `driver`; `email` must end in `@kiit.ac.in`. |
+| `POST` | `/auth/login` | Sign in with email or phone plus password. |
+| `POST` | `/auth/logout` | Clear the auth cookie. |
+| `GET` | `/me` | Return the signed-in user's ID and role. |
 
-| Key | TTL | Purpose |
-|-----|-----|---------|
-| `bus:last:<busId>` | 60s | Latest bus location |
-| `bus:nearby_stops:<busId>` | 20s | Distance to nearby stops |
-| `eta:stop:<stopId>:bus:<busId>` | 20–30s | Cached ETA |
-| `apikey:<apiKey>` | Long | Driver device auth |
-| `dir:cache:<hash>` | 15–30s | Google Directions cache |
-| `lock:ingest:bus:<busId>` | 5s | Prevent race in writes |
+### Public transport data
 
-# 8. ETA Algorithm (Full)
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/getBusRoutes` | Return configured bus routes. |
+| `GET` | `/getStops` | Return stops. |
+| `POST` | `/getBusesForRoutes` | Return active buses for `pickupId` and `dropId`. |
+| `POST` | `/getBusesForRoutesAll` | Return buses for the pair without the active-status filter. |
 
-- Freshness threshold: **≤ 25s**
-- Speeds considered moving: **≥ 1.5 m/s**
-- Near-stop detection: **400–600m**
-- Fallback:
-  - Haversine distance
-  - Assume **25 km/h** average speed
-- Google Directions:
-  - Only when deviation > 30%
-  - Cache 15–30s
+### Administration
 
-# 9. Full seed.sql
+Every route in this group requires a valid cookie and an `admin` role.
 
-```sql
-INSERT INTO users (name,email,password_hash,role) VALUES
-('Admin User','admin@college.edu','$2b$10$examplehashadmin','admin');
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/admin/getDriverDetails` | Retrieve driver details. |
+| `GET` | `/admin/getTotalActiveIdleMaintenanceBuses` | Retrieve fleet-status counts. |
+| `GET` | `/admin/getCurrentAllocation` | Retrieve the latest in-memory allocation result. |
+| `PATCH` | `/admin/updateBusStatus` | Change a bus status to `active`, `idle`, or `maintenance`. |
+| `PATCH` | `/admin/updateBusRoute` | Update a bus route using two stop IDs. |
+| `POST` | `/admin/syncFleetStatus` | Sync DB fleet status from an ML bus count. |
 
-INSERT INTO users (name,email,password_hash,role) VALUES
-('Driver One','driver1@college.edu','$2b$10$examplehashdriver','driver');
+### Allocation bridge
 
-INSERT INTO buses (code,description,capacity) VALUES 
-('CAMPUS-1','Campus loop',30);
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/ml/phase1` | Send a CSV plus `buses` and `shuttles` to the first phase. |
+| `POST` | `/ml/phase2` | Run the second phase. |
+| `POST` | `/ml/run-all` | Run both phases, retain the result, and try to synchronize fleet status. |
 
-INSERT INTO drivers (user_id,bus_id,api_key,api_key_expires,device_meta)
-VALUES (
-  (SELECT id FROM users WHERE email='driver1@college.edu'),
-  (SELECT id FROM buses WHERE code='CAMPUS-1'),
-  'sample-api-key-abcdef123456',
-  NULL,
-  '{"device":"android"}'
-);
+`/ml/phase1` and `/ml/run-all` use `multipart/form-data` and require a `file` field. The uploaded file is held in memory by Multer before forwarding to FastAPI.
 
-INSERT INTO stops (name,lat,lng,seq) VALUES
-('Main Gate', 12.9718915, 77.594566, 1),
-('Library Stop', 12.9725000, 77.595000, 2),
-('Hostel Block A', 12.9732000, 77.594200, 3);
+## FastAPI allocation service
+
+The Python service offers:
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/` | Health/status response. |
+| `POST` | `/api/ml/run-all` | Run first- and second-round allocation using `file`, `buses`, and `shuttles`. |
+| `POST` | `/api/ml/fleet-analysis` | Test increasing bus counts using `file` and `shuttles`. |
+
+The allocation workflow processes demand data from the uploaded CSV, builds a first-round assignment, reassigns vehicles in a second round, and returns summaries plus a vehicle timetable. The fleet-analysis workflow reports calculated served/remaining demand for each tested bus count.
+
+## Client integration
+
+The frontend reads `VITE_API_BASE`. For the local configuration above, set this in `KIIT_BUS/.env.local`:
+
+```dotenv
+VITE_API_BASE=http://localhost:4000/api
 ```
 
-# 10. Dev & Deploy Notes
+The API enables CORS for local Vite ports `5173` and `3000`, plus the project’s configured Vercel origin. Add any other client origin to `server/server.js` before deploying.
 
-## .env keys
-```
-PORT=3000
-DATABASE_URL=postgres://user:pass@postgres:5432/db
-REDIS_URL=redis://redis:6379
-JWT_SECRET=longrandomsecret
-JWT_EXPIRES=3600
-GOOGLE_MAPS_KEY=your_key
-```
+## Scripts
 
-## docker-compose (recommended)
-- postgres:15  
-- redis:7  
-- backend (node:18+)
+From `server/`:
 
-## npm scripts
-```json
-{
-  "scripts": {
-    "start": "node src/server.js",
-    "dev": "nodemon src/server.js",
-    "migrate": "node scripts/migrate.js",
-    "seed": "psql $DATABASE_URL -f scripts/seed.sql"
-  }
-}
-```
+| Command | Purpose |
+| --- | --- |
+| `npm run start` | Start Express with Node.js. |
+| `npm run start:ml` | Start FastAPI from the `ml` directory on port 8000. |
+| `npm run dev` | Run Express with nodemon and start the ML service concurrently. |
 
-# 11. Roadmap (MVP)
-1. Implement DB schema & migrations  
-2. Implement auth (JWT + api_key)  
-3. Implement location ingest with Redis + socket emit  
-4. Build public endpoints + ETA service  
-5. Integrate Socket.IO rooms & broadcasts  
-6. Admin CRUD + deployment
-
+There is currently no automated test script; `npm test` exits with the package placeholder message.
